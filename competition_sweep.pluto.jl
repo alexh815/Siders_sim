@@ -6,7 +6,6 @@ using InteractiveUtils
 
 # ╔═╡ ca1d42d8-4140-4978-ae0c-f42637185e1e
 # ╠═╡ show_logs = false
-# ╠═╡ pluto_cell_id = "ca1d42d8-4140-4978-ae0c-f42637185e1e"
 begin
     import Pkg
     # Activates the project environment where the notebook file lives
@@ -20,7 +19,6 @@ end
 
 # ╔═╡ 44aa6ba6-ee16-4f2a-b81e-5de3e6a168b5
 # ╠═╡ show_logs = false
-# ╠═╡ pluto_cell_id = "44aa6ba6-ee16-4f2a-b81e-5de3e6a168b5"
 ## Chemostat version of system ##
 
 begin
@@ -55,7 +53,6 @@ end
 
 # ╔═╡ eac5aedc-2f16-47d9-9ded-e2739ef8888e
 # ╠═╡ show_logs = false
-# ╠═╡ pluto_cell_id = "eac5aedc-2f16-47d9-9ded-e2739ef8888e"
 # Set up parameters and initial conditions
 
 begin
@@ -84,7 +81,6 @@ end
 
 # ╔═╡ 0a10ae1b-4c7a-4cde-8f2a-a69adebb8b58
 # ╠═╡ show_logs = false
-# ╠═╡ pluto_cell_id = "0a10ae1b-4c7a-4cde-8f2a-a69adebb8b58"
 ## OM sweep with fixed NO3/O2 ##
 
 begin
@@ -125,7 +121,6 @@ end
 
 # ╔═╡ 8eb736e0-decd-46d9-b5d2-101c71ade28a
 # ╠═╡ show_logs = false
-# ╠═╡ pluto_cell_id = "8eb736e0-decd-46d9-b5d2-101c71ade28a"
 ## Plot 1 - Competitive Outcomes ##
 
 begin
@@ -151,7 +146,6 @@ end
 
 # ╔═╡ 96bafd85-7459-4590-870e-cf221037f752
 # ╠═╡ show_logs = false
-# ╠═╡ pluto_cell_id = "96bafd85-7459-4590-870e-cf221037f752"
 ## Sweep over o2 and no3 ##
 
 begin
@@ -187,7 +181,6 @@ end
 
 # ╔═╡ 2640a1c0-0e7b-419d-a4c7-1a0339f34a24
 # ╠═╡ show_logs = false
-# ╠═╡ pluto_cell_id = "2640a1c0-0e7b-419d-a4c7-1a0339f34a24"
 ## Plot 2: Biomass ratio heatmap ##
 
 begin
@@ -214,7 +207,6 @@ end
 
 # ╔═╡ d9cf9bec-2831-4271-9685-e77a3ffe05c5
 # ╠═╡ show_logs = false
-# ╠═╡ pluto_cell_id = "d9cf9bec-2831-4271-9685-e77a3ffe05c5"
 ## Plot 3: Representative Dynamics ##
 
 begin
