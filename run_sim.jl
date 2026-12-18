@@ -1,25 +1,3 @@
-# ---------------- import packages ---------------- 
-
-import Pkg
-# Activates the project environment where the notebook file lives
-Pkg.activate("/home/ahochroth/research/siders_sim")
-
-using Oceananigans
-using Oceananigans.Units
-using Oceananigans.OutputWriters
-using Oceananigans.Grids: znode
-using CairoMakie
-
-
-# ---------------- import files ---------------- 
-
-include("simulation_function.jl")
-include("supply_profiles.jl")
-include("plotting_functions.jl")
-
-
-# ---------------- set up parameters ---------------- 
-
 # biogeochemical parameters
 bgc = (
     Vmax_o2  = 1 / day,    # umol O2 / umol biomass / s
@@ -54,19 +32,15 @@ bgc = (
 
 # nutrient supply parameters (supply rates, source profiles)
 supply = (
-    om_s = 3 / day,        # source of organic matter (umol / L / s)
-    no3_s = 5 / day,     # source of nitrate (umol / L / s)
-    hs_s = 0.5 / day,       # source of hydrogen sulfide (umol / L / s)
-    om_f = flat,
-    no3_f = flat,
-    hs_f = flat
-    
+    om = (total = 20000, profile = flat), # source of organic matter (umol / m^2 / d)
+    no3 = (total = 5000, profile = flat), # source of nitrate (umol / m^2 / d)   
+    hs_bound = 2 / day,       # sulfide boundary condition (umol / L / s)
 )
 
 # Initial conditions
 ic = (
     O2 = 250.0,    # umol / L
-    NO3 = 50.0,    # umol / L
+    NO3 = 50,    # umol / L
     OM = 0,     # umol / L
     HS = 0.5,      # umol / L
     Bae = 0.1,     # umol / L
@@ -76,20 +50,29 @@ ic = (
 
 # simulation parameters
 sim = (
-    dt = 10minutes,    # time step for the simulation
+    dt = 10minutes,         # time step for the simulation
     stop_time = 365days,   # total simulation time
     printout_iter = 1000,   # timestep to printout updates
     output_iter = 1day,    # timestep to output simulation results
-    depth = 15,     # m
-    nz = 32         # number of boxes
+    depth = 15,             # m
+    nz = 32,                 # number of boxes
+    rtol = 1e-5,         # relative tolerance for steady state detection
+    checks_required = 5,  # number of consecutive checks required to confirm steady state
+    min_time = 100days,    # minimum simulation time before checking for steady state
+    ss_iter = 10days         # interval for steady state checks
 )
 
 output_file = "sim_test.jld2"
 
 
 # ---------------- run simulation ---------------- 
-run_sim(bgc, supply, ic, sim, output_file)
+#run_sim(bgc, supply, ic, sim, output_file)
 
 
 # ---------------- plot results ---------------- 
-ts_heatmap(output_file, "chem.png", "bio.png", 0)
+
+# heatmap of nutrient and biomass concentration
+#ts_heatmap(output_file, "chem.png", "bio.png", 0)
+
+# biomass diagnostics
+#biomass_diagnostics(output_file, "sim_test"; toss=0, threshold_fraction=0.05, threshold_absolute=0.1, threshold_integrated=0.1)

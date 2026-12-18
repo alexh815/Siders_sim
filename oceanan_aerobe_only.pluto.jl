@@ -125,7 +125,14 @@ end
 # Set diffusivity
 
 begin
-    K = 1e-4        # m^2/s, weak diffusivity = stratified
+    Kml = 1e-2     # mixed layer diffusivity (m^2 s^-1)
+    Kdeep = 1e-5   # deep pond diffusivity (m^2 s^-1)
+    hml = 3        # mixed layer depth (m)
+    dml = 1        # mixed layer thickness (m)
+
+    κ(x, y, z, t) = Kdeep + (Kml - Kdeep) * (1 + tanh((z + hml) / dml)) / 2
+
+    closure = VerticalScalarDiffusivity(VerticallyImplicitTimeDiscretization(), κ = κ)
 end
 
 # ╔═╡ 32d75795-33ad-422a-b521-6f9aed1fa2bf
@@ -252,7 +259,7 @@ begin
     )
 
     # run the simulation
-    run!(simulation)
+    #run!(simulation)
 
 end
 

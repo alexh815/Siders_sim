@@ -1,3 +1,85 @@
+# Create a callback that checks if all microbial populations are at steady state 
+# Compares the whole profile for each bug, must all be unchanging to reach steady state
+# Needs to pass check multiple times to avoid minor fluctuations being flagged as steady state
+function steady_state_callback(sim; rtol=1e-3, atol=1e-6, checks_required=5, min_time=100days)
+
+    previous = Ref{Any}(nothing)
+    stable_checks = Ref(0)
+
+    # Only monitor biomass
+    biomass_names = (:Bae, :Ban, :Bauto)
+
+    function check_steady_state(sim)
+
+        model = sim.model
+        current_time = model.clock.time
+
+        if current_time < min_time
+            return nothing
+        end
+
+        # Extract biomass profiles
+        current = Dict(
+            name => copy(Array(interior(model.tracers[name])))
+            for name in biomass_names
+        )
+
+        if isnothing(previous[])
+            previous[] = current
+            return nothing
+        end
+
+        changes = Dict()
+        converged = true
+
+        for name in biomass_names
+
+            old = vec(previous[][name])
+            new = vec(current[name])
+
+            max_change = maximum(abs.(new .- old))
+            max_biomass = maximum(abs.(new))
+
+            relative_change = max_change / max(max_biomass, 1e-12)
+
+            # Stable if either relative OR absolute change is small
+            stable = relative_change < rtol || max_change < atol
+
+            changes[name] = (
+                relative = relative_change,
+                absolute = max_change,
+                stable = stable
+            )
+
+            if !stable
+                converged = false
+            end
+
+            @info "Biomass convergence" tracer=name relative_change=relative_change absolute_change=max_change stable=stable
+        end
+
+        if converged
+            stable_checks[] += 1
+        else
+            stable_checks[] = 0
+        end
+
+        previous[] = current
+
+        @info "Steady-state check" time=current_time/day stable_checks=stable_checks[]
+
+        if stable_checks[] >= checks_required
+            @info "Biomass steady state reached. Stopping simulation."
+            sim.running = false
+        end
+
+        return nothing
+    end
+
+    return check_steady_state
+end
+
+
 # Build and run oceananigans simulation of 1-D water column
 function run_sim(bgc, supply, ic, sim, output_file)
 
@@ -8,11 +90,21 @@ function run_sim(bgc, supply, ic, sim, output_file)
 
     grid = RectilinearGrid(size=nz, z=(-depth, 0.0), topology=(Flat, Flat, Bounded))
 
+    # Calculate the source profiles for each grid square based on the supply profiles
+
+    # z_c contains the depths of the cell centers for each vertical grid box
+    z_c = [-znode(1, 1, k, grid, Center(), Center(), Center()) for k in 1:nz]
+
+    # Calculate vectors of source profiles
+    om_source_profile = normalized_source(z_c, dz, supply.om.total, supply.om.profile)
+
+    no3_source_profile = normalized_source(z_c, dz, supply.no3.total, supply.no3.profile)
+
     # ---------------- diffusivity ---------------- 
     # calculate diffusivity profile (mixed layer and stratified bottom layer)
     κ(z, t) = bgc.Kdeep + (bgc.Kml - bgc.Kdeep) * (1 + tanh((z + bgc.hml) / bgc.dml)) / 2
 
-    closure = VerticalScalarDiffusivity(VerticallyImplicitTimeDiscretization(), κ = (O2 = κ, NO3 = κ, OM = κ, HS = κ, NH4 = κ, Bae = 1e-6, Ban = 1e-6, Bauto = 1e-6))
+    closure = VerticalScalarDiffusivity(VerticallyImplicitTimeDiscretization(), κ = (O2 = κ, NO3 = κ, OM = κ, HS = κ, Bae = 1e-6, Ban = 1e-6, Bauto = 1e-6))
 
 
     # ---------------- forcing ---------------- 
@@ -71,7 +163,8 @@ function run_sim(bgc, supply, ic, sim, output_file)
 
         # no3 supply from depth-dependent source
         z = znode(i, j, k, grid, Center(), Center(), Center())
-        source = bgc.gw_d * (normalized_source(z, dz, supply.no3_s, flat) - no3)
+        #source = bgc.gw_d * (normalized_source(z, dz, supply.no3_s, supply.no3_f) - no3)
+        source = no3_source_profile[k]
 
         # calculate the effect on NO3 concentrations in the grid square
         # (AI suggested) include no3 assimilated by autotroph in addition to no3 used as e acceptor
@@ -104,7 +197,7 @@ function run_sim(bgc, supply, ic, sim, output_file)
 
         # om supply from depth-dependent source
         z = znode(i, j, k, grid, Center(), Center(), Center())
-        source = normalized_source(z, dz, supply.om_s, flat)
+        source = om_source_profile[k]
 
         # calculate the effect on OM concentrations in the grid square
         om_uptake = -q_om_ae * bae - q_om_an * ban + source
@@ -209,7 +302,7 @@ function run_sim(bgc, supply, ic, sim, output_file)
         @inbounds p.kw * (fields.O2[i, j, grid.Nz] - p.Osat)
 
     closed = FluxBoundaryCondition(0)
-    hs_flux = FluxBoundaryCondition(2 / day)
+    hs_flux = FluxBoundaryCondition(supply.hs_bound)
 
     O2_bcs = FieldBoundaryConditions(top    = FluxBoundaryCondition(air_pond_O2, discrete_form = true, parameters = bgc),
                                     bottom = closed)
@@ -245,12 +338,19 @@ function run_sim(bgc, supply, ic, sim, output_file)
     # ---------------- diagnostics ---------------- 
     simulation = Simulation(model, Δt = sim.dt, stop_time = sim.stop_time)
 
+    # Check for steady state every 10 days
+    steady_check = steady_state_callback(simulation; sim.rtol, sim.atol, sim.checks_required, sim.min_time)
+
+    add_callback!(simulation, steady_check, TimeInterval(sim.ss_iter), name=:steady_state)
+
+    # printout progress every printout_iter timesteps
     progress(sim) = @info string("t = ", prettytime(sim.model.clock.time),
                                 ", max Bae = ", maximum(sim.model.tracers.Bae),
                                 ", max Ban = ", maximum(sim.model.tracers.Ban),
                                 ", max Bauto = ", maximum(sim.model.tracers.Bauto))
     simulation.callbacks[:progress] = Callback(progress, IterationInterval(sim.printout_iter))
 
+    # write simulation output to JLD2 file every output_iter timesteps
     simulation.output_writers[:tracers] =
         JLD2Writer(model, model.tracers;
                 filename = output_file,

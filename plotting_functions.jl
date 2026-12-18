@@ -1,3 +1,136 @@
+# ------------- helper functions ---------------
+# Extract a time × depth matrix from a FieldTimeSeries.
+# The output has one row per time and one column per depth.
+function extract_ts(field, keep)
+    return permutedims(Array(interior(field, 1, 1, :, keep)))
+end
+
+
+# Integrate a concentration profile over depth.
+# Biomass in µmol N/L is equivalent to mmol N/m³.
+# Therefore, the result is mmol N/m².
+function depth_integral(A, dz)
+    return vec(sum(A, dims=2)) .* dz
+end
+
+
+# Calculate the biomass-weighted center of biomass.
+# Depth is positive downward from the surface.
+# Line disappears if population is below integrated threshold
+function biomass_center(
+    A,
+    depth,
+    dz;
+    threshold_integrated=0.1
+)
+
+    centers = fill(NaN, size(A, 1))
+
+    for i in axes(A, 1)
+
+        total = sum(A[i, :]) * dz
+
+        if total >= threshold_integrated
+            centers[i] = sum(A[i, :] .* depth) / sum(A[i, :])
+        end
+    end
+
+    return centers
+end
+
+# Find the shallowest and deepest depths where biomass
+# exceeds a fraction of its maximum at each time, considering both an absolute and relative threshold.
+function biomass_depth_range(
+    A,
+    depth;
+    threshold_absolute=0.1,
+    threshold_fraction=0.05
+)
+
+    shallow = fill(NaN, size(A, 1))
+    deep = fill(NaN, size(A, 1))
+
+    for i in axes(A, 1)
+
+        max_biomass = maximum(A[i, :])
+
+        threshold_relative = threshold_fraction * max_biomass
+
+        # Require biomass to exceed BOTH thresholds
+        threshold = max(threshold_absolute, threshold_relative)
+
+        active = findall(A[i, :] .>= threshold)
+
+        if !isempty(active)
+            shallow[i] = minimum(depth[active])
+            deep[i] = maximum(depth[active])
+        end
+    end
+
+    return shallow, deep
+end
+
+# extract steady state biomass and biomass weighted centers (average of the last window of days) from
+# time series files
+# Biomass concentration: umol N / L
+# Depth-integrated biomass: mmol N / m^2
+function steady_state_biomass(output_file; window_days=30,
+                              threshold_integrated=0.1)
+
+    # Read biomass time series
+    Baet = FieldTimeSeries(output_file, "Bae")
+    Bant = FieldTimeSeries(output_file, "Ban")
+    Bautot = FieldTimeSeries(output_file, "Bauto")
+
+    # Select final time window
+    t = Baet.times ./ day
+    keep = findall(t .>= t[end] - window_days)
+
+    isempty(keep) && error("No output times found in final window.")
+
+    # Get depth information
+    z = collect(znodes(Baet))
+    depth = maximum(z) .- z
+    dz = abs(z[2] - z[1])
+
+    # Extract biomass matrices (time × depth)
+    Bae = extract_ts(Baet, keep)
+    Ban = extract_ts(Bant, keep)
+    Bauto = extract_ts(Bautot, keep)
+
+    # Mean depth-integrated biomass
+    Bae_ss = mean(depth_integral(Bae, dz))
+    Ban_ss = mean(depth_integral(Ban, dz))
+    Bauto_ss = mean(depth_integral(Bauto, dz))
+
+    # Calculate instantaneous biomass centers
+    centers_ae = biomass_center(Bae, depth, dz;
+        threshold_integrated=threshold_integrated)
+
+    centers_an = biomass_center(Ban, depth, dz;
+        threshold_integrated=threshold_integrated)
+
+    centers_auto = biomass_center(Bauto, depth, dz;
+        threshold_integrated=threshold_integrated)
+
+    # Average centers, ignoring NaNs when biomass is below threshold
+    mean_center(x) = begin
+        valid = filter(isfinite, x)
+        isempty(valid) ? NaN : mean(valid)
+    end
+
+    return (
+        Bae = Bae_ss,
+        Ban = Ban_ss,
+        Bauto = Bauto_ss,
+        center_ae = mean_center(centers_ae),
+        center_an = mean_center(centers_an),
+        center_auto = mean_center(centers_auto)
+    )
+end
+
+# ---------------- plotting functions ----------------
+
 # time series heatmaps
 # one figure for resources, one figure for biomass
 function ts_heatmap(output, chem_file, bio_file, toss = 100)
@@ -63,4 +196,491 @@ function ts_heatmap(output, chem_file, bio_file, toss = 100)
     end
 
     save(bio_file, fig2)
+end
+
+# time series diagnostics for biomass
+function biomass_diagnostics(output, prefix; toss=100, threshold_fraction=0.05, threshold_absolute=0.1, 
+                            threshold_integrated=0.1)
+
+    # Read biomass time series
+    Baet = FieldTimeSeries(output, "Bae")
+    Bant = FieldTimeSeries(output, "Ban")
+    Bautot = FieldTimeSeries(output, "Bauto")
+
+    # Extract time and depth
+    t = Baet.times ./ day
+    keep = findall(>=(toss), t)
+    tk = t[keep]
+
+    z = collect(znodes(Baet))
+
+    # Convert vertical coordinate to positive depth
+    depth = maximum(z) .- z
+
+    # Assumes a uniformly spaced vertical grid
+    dz = abs(z[2] - z[1])
+
+    # Extract biomass matrices: time x depth
+    Bae = extract_ts(Baet, keep)
+    Ban = extract_ts(Bant, keep)
+    Bauto = extract_ts(Bautot, keep)
+
+    populations = (
+        (Bae, "Aerobic heterotroph"),
+        (Ban, "Denitrifier"),
+        (Bauto, "Sulfide oxidizer")
+    )
+
+    # Absolute integrated abundance
+
+    integrated = [
+        depth_integral(B, dz) for (B, name) in populations
+    ]
+
+    fig1 = Figure(size=(900, 450))
+    ax1 = Axis(
+        fig1[1, 1],
+        xlabel="Time (days)",
+        ylabel="Integrated biomass (mmol N / m^2)",
+        title="Depth-integrated biomass"
+    )
+
+    for (i, (B, name)) in enumerate(populations)
+        lines!(ax1, tk, integrated[i], label=name)
+    end
+
+    axislegend(ax1, position=:rt)
+    save("$(prefix)_absolute_abundance.png", fig1)
+
+    # Relative abundance
+
+    total_biomass = integrated[1] .+
+                    integrated[2] .+
+                    integrated[3]
+
+    relative = [
+        integrated[i] ./ total_biomass
+        for i in 1:3
+    ]
+
+    # Avoid NaN values when total biomass is zero
+    for i in eachindex(total_biomass)
+        if total_biomass[i] == 0
+            for j in 1:3
+                relative[j][i] = 0
+            end
+        end
+    end
+
+    fig2 = Figure(size=(900, 450))
+    ax2 = Axis(
+        fig2[1, 1],
+        xlabel="Time (days)",
+        ylabel="Fraction of total biomass",
+        title="Relative population abundance",
+        limits=(nothing, nothing, 0, 1)
+    )
+
+    for (i, (B, name)) in enumerate(populations)
+        lines!(ax2, tk, relative[i], label=name)
+    end
+
+    axislegend(ax2, position=:rt)
+    save("$(prefix)_relative_abundance.png", fig2)
+
+    # Depth of center of biomass
+
+    centers = [
+        biomass_center(
+            B,
+            depth,
+            dz;
+            threshold_integrated = threshold_integrated
+        )
+        for (B, name) in populations
+    ]
+
+    fig3 = Figure(size=(900, 450))
+    ax3 = Axis(
+        fig3[1, 1],
+        xlabel="Time (days)",
+        ylabel="Depth (m)",
+        title="Center of biomass",
+        yreversed=true
+    )
+
+    for (i, (B, name)) in enumerate(populations)
+        lines!(ax3, tk, centers[i], label=name)
+    end
+
+    Legend(fig3[1, 2], ax3)
+    save("$(prefix)_biomass_center.png", fig3)
+
+    # Depth range of biomass
+
+    ranges = [
+        biomass_depth_range(
+            B,
+            depth;
+            threshold_absolute = threshold_absolute,
+            threshold_fraction = threshold_fraction
+        )
+        for (B, name) in populations
+    ]
+
+    fig4 = Figure(size=(900, 450))
+    ax4 = Axis(
+        fig4[1, 1],
+        xlabel="Time (days)",
+        ylabel="Depth (m)",
+        title="Depth range of populations",
+        yreversed=true
+    )
+
+    for (i, (B, name)) in enumerate(populations)
+        shallow, deep = ranges[i]
+
+        lines!(
+            ax4, tk, shallow,
+            label="$(name) shallow boundary"
+        )
+
+        lines!(
+            ax4, tk, deep,
+            label="$(name) deep boundary",
+            linestyle=:dash
+        )
+    end
+
+    Legend(fig4[1, 2], ax4)
+    save("$(prefix)_biomass_depth_range.png", fig4)
+
+    return nothing
+end
+
+# Function to plot depth integrated average biomass as a function of one resource supply rate
+function plot_one_resource_sweep(results; window_days=30, xlabel="Resource supply", savefile="sweep_results.png",
+                                 threshold_integrated=0.1)
+
+    # Calculate steady-state biomass for every simulation
+    summary = [
+        merge(
+            r,
+            steady_state_biomass(r.output_file; window_days=window_days, threshold_integrated=threshold_integrated)
+        )
+        for r in results
+    ]
+
+    # Sort by resource supply
+    sort!(summary, by = r -> r.value)
+
+    # Extract x and y values
+    x = [r.value for r in summary]
+
+    Bae = [r.Bae for r in summary]
+    Ban = [r.Ban for r in summary]
+    Bauto = [r.Bauto for r in summary]
+
+    # Extract biomass centers
+    center_ae = [r.center_ae for r in summary]
+    center_an = [r.center_an for r in summary]
+    center_auto = [r.center_auto for r in summary]
+
+    # Create figure
+    fig = Figure(size=(850, 750))
+
+    # ---------------- Abundance panel ----------------
+
+    ax1 = Axis(
+        fig[1, 1],
+        xlabel=xlabel,
+        ylabel="Integrated biomass (mmol N / m²)",
+        title="Steady-state microbial abundance"
+    )
+
+    scatterlines!(ax1, x, Bae, label="Aerobic heterotroph", color=:blue)
+    scatterlines!(ax1, x, Ban, label="Denitrifier", color=:green)
+    scatterlines!(ax1, x, Bauto, label="Sulfide oxidizer", color=:yellow)
+
+    Legend(fig[1, 2], ax1)
+
+    # ---------------- Biomass center panel ----------------
+
+    ax2 = Axis(
+        fig[2, 1],
+        xlabel=xlabel,
+        ylabel="Biomass center depth (m)",
+        title="Steady-state center of biomass",
+        yreversed=true
+    )
+
+    scatterlines!(ax2, x, center_ae, label="Aerobic heterotroph", color=:blue)
+    scatterlines!(ax2, x, center_an, label="Denitrifier", color=:green)
+    scatterlines!(ax2, x, center_auto, label="Sulfide oxidizer", color=:yellow)
+
+    Legend(fig[2, 2], ax2)
+
+    # Save figure
+    save(savefile, fig)
+
+    return fig, summary
+end
+
+# create a 3 panel heatmap showing the relative abundance of each microbial population as a function of two resource supply rates
+function plot_two_resource_relative(results; window_days=30, savefile="two_resource_relative.png", threshold_integrated=0.1)
+
+    # Unique resource supply values
+    om_values = sort(unique(r.value1 for r in results))
+    no3_values = sort(unique(r.value2 for r in results))
+
+    n_om = length(om_values)
+    n_no3 = length(no3_values)
+
+    # Matrices: rows = OM, columns = NO3
+    relative = [
+        fill(NaN, n_om, n_no3) for _ in 1:3
+    ]
+
+    # Calculate metrics for every simulation
+    for r in results
+
+        metrics = steady_state_biomass(r.output_file; window_days=window_days, threshold_integrated=threshold_integrated)
+
+        Bae = metrics.Bae
+        Ban = metrics.Ban
+        Bauto = metrics.Bauto
+
+        biomass = (Bae, Ban, Bauto)
+
+        i = findfirst(==(r.value1), om_values)
+        j = findfirst(==(r.value2), no3_values)
+
+        for k in 1:3
+
+            other_biomass = sum(biomass) - biomass[k]
+
+            if biomass[k] + other_biomass > 0
+                relative[k][i, j] =
+                    log10((biomass[k] + 1e-12) /
+                          (other_biomass + 1e-12))
+            end
+        end
+    end
+
+    # Plot
+    fig = Figure(size=(1400, 450))
+
+    names = (
+        "Aerobic heterotroph",
+        "Denitrifier",
+        "Sulfide oxidizer"
+    )
+
+    # Use one shared color range for comparison
+    finite_values = vcat([
+        filter(isfinite, A) for A in relative
+    ]...)
+
+    limit = isempty(finite_values) ? 1.0 :
+            max(abs(minimum(finite_values)),
+                abs(maximum(finite_values)))
+
+    limit = max(limit, 0.1)
+
+    for k in 1:3
+
+        ax = Axis(
+            fig[1, k],
+            xlabel="NO3 supply",
+            ylabel="OM supply",
+            title=names[k],
+            xticks = (no3_values, string.(no3_values)),
+            yticks = (om_values, string.(om_values))
+        )
+
+        hm = heatmap!(
+            ax,
+            no3_values,
+            om_values,
+            permutedims(relative[k]),
+            colormap=:balance,
+            colorrange=(-limit, limit)
+        )
+
+        Colorbar(fig[1, 4], hm, label="log10(biomass / other biomass)")
+    end
+
+    save(savefile, fig)
+
+    return fig, relative
+end
+
+# create a 3 panel heatmap showing the center of the biomass of each microbial population as a function of 
+# two resource supply rates
+function plot_two_resource_center(results; window_days=30, savefile="two_resource_centers.png", threshold_integrated=0.1)
+
+    # Unique resource supply values
+    om_values = sort(unique(r.value1 for r in results))
+    no3_values = sort(unique(r.value2 for r in results))
+
+    n_om = length(om_values)
+    n_no3 = length(no3_values)
+
+    centers = [
+        fill(NaN, n_om, n_no3) for _ in 1:3
+    ]
+
+    for r in results
+
+        metrics = steady_state_biomass(r.output_file; window_days=window_days, threshold_integrated=threshold_integrated)
+
+        values = (
+            metrics.center_ae,
+            metrics.center_an,
+            metrics.center_auto
+        )
+
+        i = findfirst(==(r.value1), om_values)
+        j = findfirst(==(r.value2), no3_values)
+
+        for k in 1:3
+            centers[k][i, j] = values[k]
+        end
+    end
+
+    fig = Figure(size=(1400, 450))
+
+    names = (
+        "Aerobic heterotroph",
+        "Denitrifier",
+        "Sulfide oxidizer"
+    )
+
+    for k in 1:3
+
+        ax = Axis(
+            fig[1, k],
+            xlabel="NO₃ supply",
+            ylabel="OM supply",
+            title=names[k]
+        )
+
+        hm = heatmap!(
+            ax,
+            no3_values,
+            om_values,
+            permutedims(relative[k]),
+            colormap=:viridis,
+            colorrange=(0, 15)
+        )
+
+        Colorbar(fig[1, 4], hm, label="Center of biomass (m)")
+    end
+
+    save(savefile, fig)
+
+    return fig, centers
+end
+
+# plot supply profiles
+function plot_supply_profiles(supply, sim;
+                              savefile="supply_profiles.png")
+
+    # Vertical cell centers
+    dz = sim.depth / sim.nz
+    z = collect(range(-sim.depth + dz/2,
+                       -dz/2,
+                       length=sim.nz))
+
+    depth = -z
+
+    # Evaluate the three profile functions at every cell center
+    om_profile = supply.om.profile.(z)
+    no3_profile = supply.no3.profile.(z)
+
+    profiles = (
+        (om_profile, "OM", supply.om.total),
+        (no3_profile, "NO₃", supply.no3.total)
+    )
+
+    fig = Figure(size=(1100, 400))
+
+    for (i, (profile, name, total)) in enumerate(profiles)
+
+        ax = Axis(
+            fig[1, i],
+            xlabel="Relative supply profile",
+            ylabel="Depth (m)",
+            title=name,
+            yreversed=true
+        )
+
+        lines!(ax, profile, depth, linewidth=2)
+        scatter!(ax, profile, depth, markersize=6)
+
+    end
+
+    save(savefile, fig)
+
+    return fig
+end
+
+# plot biomass profiles in 3 panels for each microbial population
+function plot_biomass_profiles(output_file; savefile="biomass_profiles.png")
+    
+    # Read biomass time series
+    Baet = FieldTimeSeries(output_file, "Bae")
+    Bant = FieldTimeSeries(output_file, "Ban")
+    Bautot = FieldTimeSeries(output_file, "Bauto")
+    t = Baet.times ./ day
+    z = znodes(Baet)
+    nt = length(t)
+
+    biomass = ((Baet,   "Bae (umol N / L)"),
+               (Bant,   "Ban (umol N / L)"),
+               (Bautot, "Bauto (umol N / L)"))
+
+    fig = Figure(size = (1500, 950), fontsize = 14)
+
+    for (i, (f, name)) in enumerate(biomass)
+        ax = Axis(fig[1, i]; title = name,
+                  xlabel = "concentration",
+                  ylabel = "z (m)")
+        lines!(ax, interior(f, 1, 1, :, nt), z; linewidth = 2.5)
+    end
+
+    save(savefile, fig)
+
+    return fig
+end
+
+# plot nutrient profiles in 4 panels for each resource
+function plot_resource_profiles(output_file; savefile="resource_profiles.png")
+    
+    # Read biomass time series
+    O2t = FieldTimeSeries(output_file, "O2")
+    NO3t = FieldTimeSeries(output_file, "NO3")
+    OMt = FieldTimeSeries(output_file, "OM")
+    HSt = FieldTimeSeries(output_file, "HS")
+    t = O2t.times ./ day
+    z = znodes(O2t)
+    nt = length(t)
+
+    resources = ((O2t,   "O2 (umol O2 / L)"),
+                  (NO3t,   "NO3 (umol NO3 / L)"),
+                  (OMt,    "OM (umol OM / L)"),
+                  (HSt,    "HS (umol HS / L)"))
+
+    fig = Figure(size = (1500, 950), fontsize = 14)
+
+    for (i, (f, name)) in enumerate(resources)
+        ax = Axis(fig[1, i]; title = name,
+                  xlabel = "concentration",
+                  ylabel = "z (m)")
+        lines!(ax, interior(f, 1, 1, :, nt), z; linewidth = 2.5)
+    end
+
+    save(savefile, fig)
+
+    return fig
 end
