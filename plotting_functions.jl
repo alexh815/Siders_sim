@@ -129,6 +129,90 @@ function steady_state_biomass(output_file; window_days=30,
     )
 end
 
+# Calculate biomass convergence over time
+
+function biomass_convergence(
+    output_file;
+    window_days=30,
+    threshold_integrated=0.1
+)
+
+    # Read biomass time series
+    Baet = FieldTimeSeries(output_file, "Bae")
+    Bant = FieldTimeSeries(output_file, "Ban")
+    Bautot = FieldTimeSeries(output_file, "Bauto")
+
+    # Select final time window
+    t = Baet.times ./ day
+    keep = findall(t .>= t[end] - window_days)
+
+    length(keep) < 2 &&
+        error("At least two output times are needed in the final window.")
+
+    # Get depth information
+    z = collect(znodes(Baet))
+    depth = maximum(z) .- z
+    dz = abs(z[2] - z[1])
+
+    # Extract biomass matrices (time × depth)
+    Bae = extract_ts(Baet, keep)
+    Ban = extract_ts(Bant, keep)
+    Bauto = extract_ts(Bautot, keep)
+
+    # Calculate convergence metrics
+    function calculate_convergence(B)
+
+        # Integrated biomass at each time (mmol N/m²)
+        total = vec(depth_integral(B, dz))
+
+        # Relative change in integrated biomass
+        total_change = Float64[]
+
+        # Relative change in the full vertical profile
+        profile_change = Float64[]
+
+        for i in 2:size(B, 1)
+
+            old_total = total[i-1]
+            new_total = total[i]
+
+            # Integrated biomass change
+            relative_total_change =
+                abs(new_total - old_total) /
+                max(abs(new_total), 1e-12)
+
+            push!(total_change, relative_total_change)
+
+            # Whole-profile change
+            old_profile = B[i-1, :]
+            new_profile = B[i, :]
+
+            relative_profile_change =
+                sum(abs.(new_profile .- old_profile)) * dz /
+                max(sum(abs.(new_profile)) * dz, 1e-12)
+
+            push!(profile_change, relative_profile_change)
+        end
+
+        return (
+            mean_biomass = mean(total),
+            total_change = mean(total_change),
+            profile_change = mean(profile_change),
+            final_biomass = total[end]
+        )
+    end
+
+    ae = calculate_convergence(Bae)
+    an = calculate_convergence(Ban)
+    auto = calculate_convergence(Bauto)
+
+    return (
+        Bae = ae,
+        Ban = an,
+        Bauto = auto
+    )
+end
+
 # ---------------- plotting functions ----------------
 
 # time series heatmaps
@@ -684,3 +768,111 @@ function plot_resource_profiles(output_file; savefile="resource_profiles.png")
 
     return fig
 end
+
+# Plot convergence of biomass over time
+
+
+function plot_biomass_convergence(output_file; savefile="biomass_convergence.png")
+
+    # Read biomass time series
+    Baet = FieldTimeSeries(output_file, "Bae")
+    Bant = FieldTimeSeries(output_file, "Ban")
+    Bautot = FieldTimeSeries(output_file, "Bauto")
+
+    # Time in days
+    t = Baet.times ./ day
+
+    # Get depth information
+    z = collect(znodes(Baet))
+    dz = abs(z[2] - z[1])
+
+    # Extract biomass matrices (time × depth)
+    Bae = extract_ts(Baet, :)
+    Ban = extract_ts(Bant, :)
+    Bauto = extract_ts(Bautot, :)
+
+    # Calculate convergence metrics
+    function calculate_convergence(B)
+
+        total = vec(depth_integral(B, dz))
+
+        total_change = fill(NaN, length(t))
+        profile_change = fill(NaN, length(t))
+
+        for i in 2:length(t)
+
+            # Relative change in integrated biomass
+            total_change[i] =
+                abs(total[i] - total[i-1]) /
+                max(abs(total[i]), 1e-12)
+
+            # Relative change in the full vertical profile
+            old_profile = B[i-1, :]
+            new_profile = B[i, :]
+
+            profile_change[i] =
+                sum(abs.(new_profile .- old_profile)) * dz /
+                max(sum(abs.(new_profile)) * dz, 1e-12)
+        end
+
+        return (
+            total_biomass = total,
+            total_change = total_change,
+            profile_change = profile_change
+        )
+    end
+
+    ae = calculate_convergence(Bae)
+    an = calculate_convergence(Ban)
+    auto = calculate_convergence(Bauto)
+
+    # ---------------- plotting ----------------
+
+    fig = Figure(size=(950, 900))
+
+    # Panel 1: integrated biomass
+    ax1 = Axis(
+        fig[1, 1],
+        xlabel = "Time (days)",
+        ylabel = "Integrated biomass (mmol N/m²)",
+        title = "Total biomass"
+    )
+
+    # Panel 2: total biomass convergence
+    ax2 = Axis(
+        fig[2, 1],
+        xlabel = "Time (days)",
+        ylabel = "Relative change",
+        title = "Integrated biomass convergence",
+        yscale = log10
+    )
+
+    # Panel 3: spatial profile convergence
+    ax3 = Axis(
+        fig[3, 1],
+        xlabel = "Time (days)",
+        ylabel = "Relative change",
+        title = "Vertical profile convergence",
+        yscale = log10
+    )
+
+    populations = [
+        (ae, "Aerobic heterotroph", :blue),
+        (an, "Denitrifier", :green),
+        (auto, "Sulfide oxidizer", :yellow),
+    ]
+
+    for (result, label, color) in populations
+        lines!(ax1, t, result.total_biomass, label=label, color=color)
+        lines!(ax2, t, result.total_change, label=label, color=color)
+        lines!(ax3, t, result.profile_change, label=label, color=color)
+    end
+
+    Legend(fig[2, 2], ax2)
+
+    save(savefile, fig)
+
+    return fig
+end
+
+

@@ -1,87 +1,5 @@
-# Create a callback that checks if all microbial populations are at steady state 
-# Compares the whole profile for each bug, must all be unchanging to reach steady state
-# Needs to pass check multiple times to avoid minor fluctuations being flagged as steady state
-function steady_state_callback(sim; rtol=1e-3, atol=1e-6, checks_required=5, min_time=100days)
-
-    previous = Ref{Any}(nothing)
-    stable_checks = Ref(0)
-
-    # Only monitor biomass
-    biomass_names = (:Bae, :Ban, :Bauto)
-
-    function check_steady_state(sim)
-
-        model = sim.model
-        current_time = model.clock.time
-
-        if current_time < min_time
-            return nothing
-        end
-
-        # Extract biomass profiles
-        current = Dict(
-            name => copy(Array(interior(model.tracers[name])))
-            for name in biomass_names
-        )
-
-        if isnothing(previous[])
-            previous[] = current
-            return nothing
-        end
-
-        changes = Dict()
-        converged = true
-
-        for name in biomass_names
-
-            old = vec(previous[][name])
-            new = vec(current[name])
-
-            max_change = maximum(abs.(new .- old))
-            max_biomass = maximum(abs.(new))
-
-            relative_change = max_change / max(max_biomass, 1e-12)
-
-            # Stable if either relative OR absolute change is small
-            stable = relative_change < rtol || max_change < atol
-
-            changes[name] = (
-                relative = relative_change,
-                absolute = max_change,
-                stable = stable
-            )
-
-            if !stable
-                converged = false
-            end
-
-            @info "Biomass convergence" tracer=name relative_change=relative_change absolute_change=max_change stable=stable
-        end
-
-        if converged
-            stable_checks[] += 1
-        else
-            stable_checks[] = 0
-        end
-
-        previous[] = current
-
-        @info "Steady-state check" time=current_time/day stable_checks=stable_checks[]
-
-        if stable_checks[] >= checks_required
-            @info "Biomass steady state reached. Stopping simulation."
-            sim.running = false
-        end
-
-        return nothing
-    end
-
-    return check_steady_state
-end
-
-
 # Build and run oceananigans simulation of 1-D water column
-function run_sim(bgc, supply, ic, sim, output_file)
+function run_sim(bgc, supply, ic, sim, output_file; normalize_source = true)
 
     # ---------------- grid setup ---------------- 
     depth = sim.depth     # m
@@ -95,10 +13,15 @@ function run_sim(bgc, supply, ic, sim, output_file)
     # z_c contains the depths of the cell centers for each vertical grid box
     z_c = [-znode(1, 1, k, grid, Center(), Center(), Center()) for k in 1:nz]
 
-    # Calculate vectors of source profiles
-    om_source_profile = normalized_source(z_c, dz, supply.om.total, supply.om.profile)
-
-    no3_source_profile = normalized_source(z_c, dz, supply.no3.total, supply.no3.profile)
+    # if normalize is true, use normalized_source, otherwise use the raw profile
+    if normalize_source
+        om_source_profile = normalized_source(z_c, dz, supply.om.total, supply.om.profile)
+        no3_source_profile = normalized_source(z_c, dz, supply.no3.total, supply.no3.profile)
+    else
+        # Unnormalized source profiles in umol/L/s
+        om_source_profile = unnormalized_source(z_c, supply.om.total, supply.om.profile)
+        no3_source_profile = unnormalized_source(z_c, supply.no3.total, supply.no3.profile)
+    end
 
     # ---------------- diffusivity ---------------- 
     # calculate diffusivity profile (mixed layer and stratified bottom layer)
@@ -120,14 +43,15 @@ function run_sim(bgc, supply, ic, sim, output_file)
         ban = max(model_fields.Ban[i, j, k], 0.0)
 
         # Michaelis menten terms
-        mm_om  = om  / (om  + p.Kom)
+        mm_om_ae  = om  / (om  + p.Kom_aer)
+        mm_om_an  = om  / (om  + p.Kom_an)
         mm_o2  = o2  / (o2  + p.Ko2)
         mm_o2_nit = o2 / (o2 + p.Ko2_nit)
-        mm_no3 = no3 / (no3 + p.Kno3)
+        mm_no3_an = no3 / (no3 + p.Kno3_an)
 
         # uptake rate
-        q_om_ae = p.Vmax_o2 * min(mm_om, mm_o2)
-        q_om_an = p.Vmax_no3 * min(mm_om, mm_no3)
+        q_om_ae = p.Vmax_o2 * min(mm_om_ae, mm_o2)
+        q_om_an = p.Vmax_no3 * min(mm_om_an, mm_no3_an)
         R_ammon = (1 - p.Y_om_o2) * q_om_ae * bae + (1 - p.Y_om_no3) * q_om_an * ban
         R_nit = R_ammon * mm_o2_nit
 
@@ -148,18 +72,21 @@ function run_sim(bgc, supply, ic, sim, output_file)
         bauto = max(model_fields.Bauto[i, j, k], 0.0)
 
         # Michaelis menten terms
-        mm_om  = om  / (om  + p.Kom)
+        mm_om_ae  = om  / (om  + p.Kom_aer)
+        mm_om_an  = om  / (om  + p.Kom_an)
         mm_o2  = o2  / (o2  + p.Ko2)
         mm_o2_nit = o2 / (o2 + p.Ko2_nit)
-        mm_no3 = no3 / (no3 + p.Kno3)
+        mm_no3_an = no3 / (no3 + p.Kno3_an)
+        mm_no3_auto = no3 / (no3 + p.Kno3_auto)
         mm_hs = hs / (hs + p.Khs)
 
         # uptake rate
-        q_om_an = p.Vmax_no3 * min(mm_om, mm_no3)
-        q_om_ae = p.Vmax_o2 * min(mm_om, mm_o2)
+        q_om_an = p.Vmax_no3 * min(mm_om_an, mm_no3_an)
+        q_om_ae = p.Vmax_o2 * min(mm_om_ae, mm_o2)
+        q_hs = p.Vmax_hs * min(mm_hs, mm_no3_auto)
         R_ammon = (1 - p.Y_om_o2) * q_om_ae * bae + (1 - p.Y_om_no3) * q_om_an * ban
         R_nit = R_ammon * mm_o2_nit
-        q_hs = p.Vmax_hs * min(mm_hs, mm_no3)
+        
 
         # no3 supply from depth-dependent source
         z = znode(i, j, k, grid, Center(), Center(), Center())
@@ -184,16 +111,17 @@ function run_sim(bgc, supply, ic, sim, output_file)
         bauto = max(model_fields.Bauto[i, j, k], 0.0)
 
         # Michaelis menten terms
-        mm_om  = om  / (om  + p.Kom)
+        mm_om_ae  = om  / (om  + p.Kom_aer)
+        mm_om_an  = om  / (om  + p.Kom_an)
         mm_o2  = o2  / (o2  + p.Ko2)
-        mm_no3 = no3 / (no3 + p.Kno3)
+        mm_no3_an = no3 / (no3 + p.Kno3_an)
 
         # uptake rate
-        q_om_ae = p.Vmax_o2 * min(mm_om, mm_o2)
-        q_om_an = p.Vmax_no3 * min(mm_om, mm_no3)
+        q_om_ae = p.Vmax_o2 * min(mm_om_ae, mm_o2)
+        q_om_an = p.Vmax_no3 * min(mm_om_an, mm_no3_an)
 
         # mortality
-        mort = p.m * (bae + ban + bauto)
+        #mort = p.m * (bae + ban + bauto)
 
         # om supply from depth-dependent source
         z = znode(i, j, k, grid, Center(), Center(), Center())
@@ -213,10 +141,10 @@ function run_sim(bgc, supply, ic, sim, output_file)
 
         # Michaelis menten terms
         mm_hs  = hs  / (hs  + p.Khs)
-        mm_no3 = no3 / (no3 + p.Kno3)
+        mm_no3_auto = no3 / (no3 + p.Kno3_auto)
 
         # uptake rate
-        q_hs = p.Vmax_hs * min(mm_hs, mm_no3)
+        q_hs = p.Vmax_hs * min(mm_hs, mm_no3_auto)
 
         # calculate the effect on HS concentrations in the grid square
         hs_uptake = -q_hs * bauto
@@ -230,11 +158,11 @@ function run_sim(bgc, supply, ic, sim, output_file)
         bae = max(model_fields.Bae[i, j, k], 0.0)
 
         # Michaelis menten terms
-        mm_om  = om  / (om  + p.Kom)
+        mm_om_ae  = om  / (om  + p.Kom_aer)
         mm_o2  = o2  / (o2  + p.Ko2)
 
         # uptake rate
-        q_om_ae = p.Vmax_o2 * min(mm_om, mm_o2)
+        q_om_ae = p.Vmax_o2 * min(mm_om_ae, mm_o2)
 
         # growth rate
         u_ae = p.Y_om_o2 * q_om_ae
@@ -252,11 +180,11 @@ function run_sim(bgc, supply, ic, sim, output_file)
         ban = max(model_fields.Ban[i, j, k], 0.0)
 
         # Michaelis menten terms
-        mm_om  = om  / (om  + p.Kom)
-        mm_no3 = no3 / (no3 + p.Kno3)
+        mm_om_an  = om  / (om  + p.Kom_an)
+        mm_no3_an = no3 / (no3 + p.Kno3_an)
 
         # uptake rate
-        q_om_an = p.Vmax_no3 * min(mm_om, mm_no3)
+        q_om_an = p.Vmax_no3 * min(mm_om_an, mm_no3_an)
 
         # growth rate
         u_an = p.Y_om_no3 * q_om_an
@@ -275,10 +203,10 @@ function run_sim(bgc, supply, ic, sim, output_file)
 
         # Michaelis menten terms
         mm_hs  = hs  / (hs  + p.Khs)
-        mm_no3 = no3 / (no3 + p.Kno3)
+        mm_no3_auto = no3 / (no3 + p.Kno3_auto)
 
         # uptake rate
-        q_hs = p.Vmax_hs * min(mm_hs, mm_no3)
+        q_hs = p.Vmax_hs * min(mm_hs, mm_no3_auto)
 
         # growth rate
         u_an = p.Y_hs * q_hs

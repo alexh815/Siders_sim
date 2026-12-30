@@ -24,14 +24,15 @@ include("experiments.jl")
 # biogeochemical parameters
 bgc = (
     Vmax_o2  = 1 / day,    # umol O2 / umol biomass / s
-    Vmax_no3 = 0.6 / day,    # umol NO3 / umol biomass / s
-    Vmax_hs  = 0.6 / day,    # umol HS / umol biomass / s
+    Vmax_no3 = 1 / day,    # umol NO3 / umol biomass / s
+    Vmax_hs  = 1 / day,    # umol HS / umol biomass / s
     Ko2      = 5.0,          # umol/L
     Ko2_nit  = 5.0,          # umol/L
-    Kom      = 5.0,          # umol/L
-    Kno3     = 5.0,         # umol/L
-    Khs      = 5.0,         # umol/L
-    Knh4     = 5.0,         # umol/L
+    Kom_aer  = 5.0,          # umol/L
+    Kom_an   = 5.0,          # umol/L
+    Kno3_an  = 5.0,          # umol/L
+    Kno3_auto = 5.0,          # umol/L
+    Khs      = 5.0,          # umol/L
     Y_om_o2  = 0.7,          # umol biomass / umol OM
     Y_om_no3 = 0.7,          # umol biomass / umol OM
     Y_hs     = 0.7,          # umol biomass / umol HS
@@ -39,18 +40,16 @@ bgc = (
     r_no3    = 5.3,          # NO3:OM stoichiometric ratio (C:N = 6.625, 0.8:1 NO3 to CH2O)
     r_hs     = 1.6,          # 5 HS: 8 NO3 stoichiometric ratio (converting from hs to no3)
     r_o2hs   = 2,            # O2 used to oxidize h2s
-    r_nh4om  = 16.0,          # NH4:OM released from oxidation of OM
     r_o2nh4   = 2,         # O2:NH4 used to oxidize NH4 to NO3
     m        = 0.05 / day,    # mortality rate / s
-    kso4  = 0.005357 / day,    # sulfide oxidation rate / s * g^2 (prokopkin 2010)
-    knit  = 0.5 / day,        # nitrification rate umol / L * d
     gw_d  = .05 / day,        # groundwater dilution rate / s
     kw   = 0.15 / day,       # piston velocity (m s⁻¹)
     Osat = 250.0,           # O₂ saturation (mmol m⁻³)
     Kml = 1e-5,
     Kdeep = 1e-7,   # deep pond diffusivity (m^2 s^-1)
     hml = 3,        # mixed layer depth (m)
-    dml = 1         # mixed layer thickness (m)     # mixed layer diffusivity (m^2 s^-1)
+    dml = 1,         # mixed layer thickness (m)     # mixed layer diffusivity (m^2 s^-1)
+    K_bio = 1e-6    # biomass diffusivity (m^2 s^-1)
 )
 
 # nutrient supply parameters (supply rates, source profiles)
